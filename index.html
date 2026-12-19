@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ome4 · Entrar a la sala</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0d0e12;color:#eef0f6;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  .center{min-height:100%;display:flex;align-items:center;justify-content:center;padding:24px}
+  .card{max-width:380px;width:100%;background:#161821;border:1px solid rgba(255,255,255,.07);border-radius:18px;padding:26px;text-align:center}
+  .logo{display:grid;grid-template-columns:1fr 1fr;gap:4px;width:44px;height:44px;margin:0 auto 14px}
+  .logo i{border-radius:5px;background:#7c8cff}.logo i:nth-child(2){background:#55d6be}.logo i:nth-child(3){background:#ffb454}.logo i:nth-child(4){background:#ff6b8b}
+  h1{font-size:20px;margin:0 0 6px}
+  p{color:#9aa0b4;margin:0 0 18px}
+  button{font:inherit;border:0;border-radius:12px;padding:12px 18px;cursor:pointer;color:#fff;background:#5b6cff}
+  button.big{width:100%;font-weight:600}
+  #call{display:none;position:fixed;inset:0;background:#000}
+  #remote{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+  #me{position:absolute;top:calc(12px + env(safe-area-inset-top));right:12px;width:26vw;max-width:170px;aspect-ratio:3/4;object-fit:cover;border-radius:12px;transform:scaleX(-1);border:2px solid rgba(255,255,255,.2);background:#222}
+  #status{position:absolute;top:calc(12px + env(safe-area-inset-top));left:12px;background:rgba(0,0,0,.55);padding:6px 12px;border-radius:20px;font-size:13px}
+  .bar{position:absolute;left:0;right:0;bottom:calc(18px + env(safe-area-inset-bottom));display:flex;justify-content:center;gap:12px}
+  .bar button{width:56px;height:56px;border-radius:50%;padding:0;background:rgba(255,255,255,.14);font-size:22px;backdrop-filter:blur(6px)}
+  .bar button.off{background:#fff;color:#111}
+  .bar button.end{background:#e5484d}
+  #tap{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.6)}
+</style>
+</head>
+<body>
+<div class="center" id="lobby">
+  <div class="card">
+    <div class="logo"><i></i><i></i><i></i><i></i></div>
+    <h1 id="title">Entra a la sala de OmeTV</h1>
+    <p id="sub">Te van a ver tu amigo y la persona de OmeTV. Se pedirá permiso para la cámara y el micrófono.</p>
+    <button class="big" id="join">Entrar</button>
+  </div>
+</div>
+
+<div id="call">
+  <video id="remote" autoplay playsinline></video>
+  <video id="me" autoplay playsinline muted></video>
+  <div id="status">Conectando…</div>
+  <div class="bar">
+    <button id="mic" title="Micrófono">🎙️</button>
+    <button id="cam" title="Cámara">📷</button>
+    <button id="leave" class="end" title="Salir">✕</button>
+  </div>
+  <div id="tap"><button>Toca para activar el sonido</button></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const room = new URLSearchParams(location.search).get('sala');
+  let local = null, peer = null, conn = null, call = null, retry = null, left = false;
+
+  if (!room) {
+    $('title').textContent = 'Falta el enlace de la sala';
+    $('sub').textContent = 'Pide a tu amigo que te mande el enlace completo desde Ome4.';
+    $('join').style.display = 'none';
+    return;
+  }
+
+  const status = (t) => { $('status').textContent = t; };
+
+  $('join').onclick = async () => {
+    $('join').disabled = true;
+    try {
+      local = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch (e) {
+      $('join').disabled = false;
+      $('sub').textContent = 'No se pudo abrir la cámara o el micrófono. Dale permiso en el navegador y vuelve a intentarlo.';
+      return;
+    }
+    $('lobby').style.display = 'none';
+    $('call').style.display = 'block';
+    $('me').srcObject = local;
+    start();
+  };
+
+  function start() {
+    status('Conectando…');
+    peer = new Peer({ debug: 1 });
+    peer.on('open', connect);
+    peer.on('error', (err) => {
+      if (left) return;
+      if (err.type === 'peer-unavailable') {
+        status('Tu amigo aún no ha abierto la sala. Reintentando…');
+        scheduleRetry();
+      } else if (['network', 'server-error', 'socket-error', 'socket-closed', 'disconnected'].includes(err.type)) {
+        status('Sin conexión. Reintentando…');
+        restart();
+      } else {
+        status('Error: ' + err.type);
+        scheduleRetry();
+      }
+    });
+  }
+
+  function restart() {
+    try { peer && peer.destroy(); } catch (_) {}
+    clearTimeout(retry);
+    retry = setTimeout(() => { if (!left) start(); }, 3000);
+  }
+
+  function scheduleRetry() {
+    clearTimeout(retry);
+    retry = setTimeout(() => { if (!left && peer && !peer.destroyed) connect(); }, 3000);
+  }
+
+  function connect() {
+    if (left) return;
+    try { conn && conn.close(); } catch (_) {}
+    conn = peer.connect(room, { reliable: true });
+    conn.on('data', (d) => {
+      if (!d || !d.t) return;
+      if (d.t === 'full') {
+        left = true;
+        status('La sala está llena (máximo 4 personas).');
+      } else if (d.t === 'welcome') {
+        doCall();
+      }
+    });
+    conn.on('close', () => {
+      if (left) return;
+      status('Se cortó la conexión. Reintentando…');
+      try { call && call.close(); } catch (_) {}
+      $('remote').srcObject = null;
+      scheduleRetry();
+    });
+  }
+
+  function doCall() {
+    status('Uniéndote…');
+    call = peer.call(room, local);
+    call.on('stream', (s) => {
+      const v = $('remote');
+      v.srcObject = s;
+      v.play().then(() => { $('tap').style.display = 'none'; })
+        .catch(() => { $('tap').style.display = 'flex'; });
+      status('Conectado');
+      setTimeout(() => { if ($('status').textContent === 'Conectado') $('status').style.opacity = '0'; }, 2500);
+    });
+    call.on('close', () => { $('status').style.opacity = '1'; });
+  }
+
+  $('tap').onclick = () => { $('remote').play().finally(() => { $('tap').style.display = 'none'; }); };
+
+  $('mic').onclick = () => {
+    const t = local.getAudioTracks()[0]; if (!t) return;
+    t.enabled = !t.enabled; $('mic').classList.toggle('off', !t.enabled);
+  };
+  $('cam').onclick = () => {
+    const t = local.getVideoTracks()[0]; if (!t) return;
+    t.enabled = !t.enabled; $('cam').classList.toggle('off', !t.enabled);
+  };
+  $('leave').onclick = () => {
+    left = true;
+    clearTimeout(retry);
+    try { call && call.close(); conn && conn.close(); peer && peer.destroy(); } catch (_) {}
+    local && local.getTracks().forEach((t) => t.stop());
+    $('call').style.display = 'none';
+    $('lobby').style.display = 'flex';
+    $('title').textContent = 'Has salido de la sala';
+    $('sub').textContent = 'Puedes volver a entrar cuando quieras.';
+    $('join').disabled = false;
+    $('join').textContent = 'Volver a entrar';
+    left = false;
+  };
+})();
+</script>
+</body>
+</html>
