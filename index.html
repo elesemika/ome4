@@ -136,6 +136,7 @@
     p.on('error', (err) => {
       if (!active || peer !== p) return;
       if (err.type === 'peer-unavailable') {
+        conn = null;
         status('Tu amigo aún no ha abierto la sala. Reintentando…');
         later(connect);
       } else if (!(conn && conn.open)) {
@@ -161,6 +162,18 @@
       else if (d.t === 'full') leave('La sala está llena', 'Caben 6 personas como máximo. Prueba dentro de un rato.');
       else if (d.t === 'kicked') leave('Te han sacado de la sala', 'Habla con tu amigo si crees que ha sido un error.');
     });
+    let opened = false;
+    const failed = () => {
+      if (!active || conn !== c || opened) return;
+      conn = null;
+      try { c.close(); } catch (_) {}
+      status('Reintentando…');
+      line('', '', 'Tu red y la de tu amigo no se ven directamente. Quita la VPN si usas o prueba con otra red (wifi o datos).');
+      later(connect);
+    };
+    c.on('open', () => { opened = true; });
+    c.on('error', failed);
+    setTimeout(failed, 20000);
     c.on('close', () => {
       if (!active || conn !== c) return;
       status('Se cortó la conexión. Reintentando…');
